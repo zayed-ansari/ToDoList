@@ -12,6 +12,7 @@ from langchain.tools import tool, ToolRuntime
 from langgraph.prebuilt import ToolNode
 from langgraph.graph.message import add_messages
 from langchain_core.messages import AnyMessage, HumanMessage
+from langgraph.prebuilt import ToolNode, tools_condition
 
 class Task(TypedDict):
     id:int
@@ -187,9 +188,68 @@ def add_task_tool(title:str, runtime:ToolRuntime) -> Command:
         }
     )
 
-tool_node = ToolNode([get_all_tasks, get_completed_task, get_pending_task, add_task_tool])
+@tool 
+def complete_task_node(task_id:int, runtime:ToolRuntime) -> Command:
+    """Mark a task as completed after Human Approval"""
+    tasks = runtime.state.get("tasks", [])
+    updated_task = tasks.copy()
+    for index, task in enumerate(tasks):
+        if task['id'] == task_id:
+            if task['completed']:
+                return Command(
+                    update={
+                    "messages": [
+                        ToolMessage(
+                            content =f"Task {task_id} is already completed!",
+                            tool_call_id = runtime.tool_call_id
+                  )
+                  ]  }
+                    
+               )  
+            approval = interrupt(f"Do you want to mark {task['title']} as completed")
+            if approval:
+                copied = task.copy()
+                copied['completed'] = True
+                updated_task[index]= copied
+                return Command(
+                    update={
+                    "tasks": updated_task,
+                    "messages": [
+                        ToolMessage(
+                            content=f"Task {task_id} completed successfully",
+                            tool_call_id = runtime.tool_call_id
+                            )
+                        ],
+                    "history": [f"Completed task {task_id}"]
+                    }
+                )
+            return  Command(
+                update={
+                    "messages": [
+                        ToolMessage(
+                            content=f"Completion of task for {task_id} was rejected by user",
+                            tool_call_id = runtime.tool_call_id
+                        )
+                    ]
+                }
+            )
+    return Command(
+            update={
+            "messages": [
+                ToolMessage(
+                    content =f"Task id: {task_id} doesn't exist ",
+                    tool_call_id = runtime.tool_call_id
+            )
+            ]  }
+            
+        )  
+        
+            
+
+    
+tool_node = ToolNode([get_all_tasks, get_completed_task, get_pending_task, add_task_tool, complete_task_node])
 llm = ChatOllama(model = "qwen3:4b")
-custom_tools = [get_all_tasks, get_completed_task, get_pending_task, add_task_tool]
+custom_tools = [get_all_tasks, get_completed_task, get_pending_task, add_task_tool, complete_task_node]
 llm_with_tools = llm.bind_tools(custom_tools)
 
 def assistant_node(state:TaskState) -> dict:
@@ -240,7 +300,6 @@ graph.add_conditional_edges(
         END:END
     }
 )
-from langgraph.prebuilt import ToolNode, tools_condition
 graph.add_conditional_edges(
     "assist",
     tools_condition,{
@@ -275,12 +334,6 @@ result = agent.invoke({
     ]
 }, config=config)
 
-print(result['messages'][-1].content)
-
-for message in result["messages"]:
-    message.pretty_print()
-
-print(result['tasks'])
 
 result = agent.invoke({
     "action": "chat",
@@ -289,5 +342,27 @@ result = agent.invoke({
     ]
 }, config=config)
 
+
+result = agent.invoke(
+    Command(resume=True),
+    config=config
+)
+
+result = agent.invoke({
+    "action": "chat",
+    "messages": [
+        HumanMessage(content="Complete task 2")
+    ]
+}, config=config)
+
+
+result = agent.invoke(
+    Command(resume=True),
+    config=config
+)
+
+for message in result["messages"]:
+    message.pretty_print()
 print(result["messages"][-1].content)
-print(result['tasks'])
+print(result["tasks"])
+
